@@ -1,0 +1,36 @@
+import { Plus } from "./icons";
+
+const QA = [
+  ["What does macflock do?",
+    "It is a batch inference queue for Macs. You submit a file of texts or prompts, the server splits it into small subtasks, and every idle Mac in your pool pulls subtasks, runs them on local Ollama and sends the results back."],
+  ["How is it different from exo?",
+    "exo pools memory so one very large model can run across several Macs. macflock pools idle time so many small jobs can run in parallel. If you need a 70B model, use exo. If you need 50,000 embeddings by morning, use macflock."],
+  ["Will it drain my battery or slow me down?",
+    "No. By default a Mac only works when it is on power, has been idle for a few minutes, is not thermally throttled and has free memory. The moment you come back it finishes its current chunk and unloads the model."],
+  ["What happens if a Mac sleeps mid job?",
+    "Every claimed subtask has a 90 second lease kept alive by a heartbeat. If a Mac sleeps or drops off, the lease expires, the watchdog requeues the work and another Mac finishes it. Nothing is lost."],
+  ["Which models can it run?",
+    "Anything Ollama serves that fits in a single Mac's free memory: embedding models like nomic-embed-text, and 3B to 14B language models depending on the Mac."],
+  ["Is this made by Apple?",
+    "No. macflock is an independent open source project inspired by Apple's Minions paper, which described this design for Apple's internal fleet but did not release code."],
+  ["What does it cost?",
+    "Nothing. It is MIT licensed and runs on hardware you already own."],
+];
+
+export function Faq() {
+  return (
+    <section className="faq" id="faq">
+      <div className="container faq-grid">
+        <h2 className="h2">Before you ask.</h2>
+        <div className="faq-list">
+          {QA.map(([q, a], i) => (
+            <details key={q} open={i === 0}>
+              <summary>{q}<span className="faq-plus"><Plus size={16} /></span></summary>
+              <p>{a}</p>
+            </details>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>macflock · pool</title>
+<style>
+:root{--ink:#2a2733;--ink2:#5e5b69;--ink3:#9794a3;--line:#ecebf1;--soft:#f6f6f9;--orange:#ff6a2b;--green:#22a06b}
+*{box-sizing:border-box;margin:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:var(--ink);background:#fff;padding:40px 24px;max-width:1080px;margin:0 auto;font-size:14px}
+header{display:flex;align-items:baseline;gap:12px;margin-bottom:28px}
+h1{font-family:"New York",Georgia,serif;font-weight:400;font-size:34px;letter-spacing:-.02em}
+.live{color:var(--ink3);font-size:13px}.live i{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:6px}
+.strip{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-bottom:30px}
+.stat{border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.stat b{display:block;font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat span{color:var(--ink3);font-size:12px}
+h2{font-size:12px;color:var(--ink3);font-weight:600;margin:26px 0 10px}
+.macs{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px}
+.mac,.job{border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.row{display:flex;align-items:center;gap:8px}
+.row b{flex:1;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub{color:var(--ink3);font-size:12px;margin-top:3px}
+.chip{font-size:11px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.working{background:#fff0e8;color:#e0561a}.idle{background:#e7f6ee;color:var(--green)}.standby{background:#f2f1f6;color:var(--ink2)}
+.bar{height:5px;border-radius:99px;background:#f0eff4;margin-top:10px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#ffb27a,var(--orange))}
+.bar i.mem{background:linear-gradient(90deg,#8ea0ff,#a58cf0)}.bar i.full{background:var(--green)}
+.jobs{display:grid;gap:8px}
+.kind{font-size:10.5px;font-weight:700;padding:1px 8px;border-radius:99px}
+.k-embed{background:#eaf0ff;color:#4a63d8}.k-complete{background:#f3ecff;color:#7a55d6}
+.count{font-family:ui-monospace,monospace;color:var(--ink3);font-size:12px}
+.empty{color:var(--ink3);border:1px dashed var(--line);border-radius:14px;padding:18px}
+@media(max-width:700px){.strip{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<header><h1>macflock</h1><span class="live"><i></i>live</span></header>
+<div class="strip" id="strip"></div>
+<h2>Macs in the pool</h2><div class="macs" id="macs"></div>
+<h2>Recent jobs</h2><div class="jobs" id="jobs"></div>
+<script>
+const token=new URLSearchParams(location.search).get("token")||localStorage.getItem("macflock-token")||"";
+try{if(token)localStorage.setItem("macflock-token",token)}catch(e){}
+const H={headers:{"X-Pool-Token":token}};
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+function chip(e){if(e.busy)return["working","Working"];const s=e.info.state||"";if(s.startsWith("standing by"))return["standby",s.replace("standing by: ","")];return["idle","Idle"]}
+async function tick(){
+  let s,j;try{s=await(await fetch("/stats",H)).json();j=await(await fetch("/jobs?limit=12",H)).json()}catch(e){return}
+  if(!s.subtasks){document.getElementById("strip").innerHTML='<div class="empty">Add ?token=&lt;your pool token&gt; to the address.</div>';return}
+  const c=s.subtasks,ex=s.executors,free=ex.reduce((a,e)=>a+(e.info.free_gb||0),0),ram=ex.reduce((a,e)=>a+(e.info.ram_gb||0),0);
+  document.getElementById("strip").innerHTML=[[ex.length,"Macs online"],[free.toFixed(1)+" GB","free of "+ram+" GB"],[c.running,"running"],[c.queued,"queued"],[c.done,"done"]]
+    .map(([b,t])=>`<div class="stat"><b>${b}</b><span>${t}</span></div>`).join("");
+  document.getElementById("macs").innerHTML=ex.length?ex.map(e=>{const[k,t]=chip(e),r=e.info.ram_gb||16,f=e.info.free_gb||0;
+    return `<div class="mac"><div class="row"><b>${esc(e.name)}</b><span class="chip ${k}">${esc(t)}</span></div>
+    <div class="sub">${esc(e.info.chip||"Apple Silicon")} · ${r} GB</div>
+    <div class="bar"><i class="mem" style="width:${Math.max(3,100*f/r)}%"></i></div><div class="sub">${f.toFixed(1)} GB free</div></div>`}).join("")
+    :'<div class="empty">No Macs yet. On each Mac run: macflock join &lt;token&gt;</div>';
+  document.getElementById("jobs").innerHTML=j.length?j.map(x=>{const pct=100*x.done/Math.max(1,x.total),full=x.done===x.total;
+    return `<div class="job"><div class="row"><span class="kind k-${x.kind}">${x.kind}</span><b>${esc(x.model)} · ${x.n_items.toLocaleString()} items</b>
+    <span class="count">${full?"done":x.done+"/"+x.total}</span></div><div class="bar"><i class="${full?"full":""}" style="width:${pct}%"></i></div></div>`}).join("")
+    :'<div class="empty">No jobs yet.</div>';
+}
+tick();setInterval(tick,2000);
+</script>
+</body>
+</html>
