@@ -54,7 +54,7 @@ MACFLOCK_HOME=$T/mac "$MF" run > "$T/worker.log" 2>&1 &
 PIDS+=($!)
 sleep 2
 MACFLOCK_HOME=$T/mac "$MF" status
-echo "state.json for FlockBar:"; cat "$T/mac/state.json"; echo
+echo "state.json for the app:"; cat "$T/mac/state.json"; echo
 
 step "benchmark (real Ollama)"
 MODEL=$(curl -s localhost:11434/api/tags | python3 -c "
