@@ -1,322 +1,515 @@
-// FlockBar — ModelHub-style menu-bar panel for macflock.
-// MenuBarExtra in .window style: tabs (Pool / Jobs / Settings), row lists
-// with badges and right-aligned numbers, totals footer.
-//
-// Build & run:   cd FlockBar && swift run -c release
-
-import SwiftUI
 import AppKit
+import SwiftUI
 
-// MARK: - API models
-
-struct ExecInfo: Decodable {
-    var chip: String?
-    var ram_gb: Int?
-    var free_gb: Double?
-    var state: String?
-}
-struct Executor: Decodable, Identifiable {
-    var name: String
-    var busy: Bool
-    var info: ExecInfo
-    var id: String { name }
-}
-struct Counts: Decodable { var queued = 0; var running = 0; var done = 0; var failed = 0 }
-struct Stats: Decodable { var subtasks = Counts(); var executors: [Executor] = [] }
-struct JobRow: Decodable, Identifiable {
-    var id: String
-    var kind: String
-    var model: String
-    var n_items: Int
-    var done: Int
-    var failed: Int
-    var running: Int
-    var total: Int
-}
-struct LocalState: Decodable {
-    var status: String = "unknown"
-    var reason: String?
-    var model: String?
-    var ts: Double?
-}
-
-// MARK: - Store
-
-@MainActor
-final class Store: ObservableObject {
-    @Published var stats = Stats()
-    @Published var jobs: [JobRow] = []
-    @Published var local = LocalState(status: "not running")
-    @Published var paused = false
-    @Published var serverOK = false
-
-    let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".macflock")
-    var server = ""
-    var token = ""
-    var myName = Host.current().localizedName ?? "this mac"
-    private var timer: Timer?
-
-    init() {
-        loadConfig()
-        Task { await refresh() }
-        timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            Task { @MainActor in await self.refresh() }
-        }
-    }
-
-    func loadConfig() {
-        let cfg = dir.appendingPathComponent("config.json")
-        guard let d = try? Data(contentsOf: cfg),
-              let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
-        server = (o["server"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        token = o["token"] as? String ?? ""
-        if let n = o["name"] as? String, !n.isEmpty { myName = n }
-    }
-
-    func refresh() async {
-        paused = FileManager.default.fileExists(atPath: dir.appendingPathComponent("paused").path)
-        if let d = try? Data(contentsOf: dir.appendingPathComponent("state.json")),
-           let s = try? JSONDecoder().decode(LocalState.self, from: d),
-           let ts = s.ts, Date().timeIntervalSince1970 - ts < 60 {
-            local = s
-        } else {
-            local = LocalState(status: "not running")
-        }
-        guard !server.isEmpty else { serverOK = false; return }
-        stats = (try? await get("/stats", Stats.self)) ?? stats
-        jobs = (try? await get("/jobs?limit=12", [JobRow].self)) ?? jobs
-        serverOK = (try? await get("/stats", Stats.self)) != nil
-    }
-
-    private func get<T: Decodable>(_ path: String, _ type: T.Type) async throws -> T {
-        var req = URLRequest(url: URL(string: server + path)!)
-        req.setValue(token, forHTTPHeaderField: "X-Pool-Token")
-        req.timeoutInterval = 5
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return try JSONDecoder().decode(T.self, from: data)
-    }
-
-    func togglePause() {
-        let p = dir.appendingPathComponent("paused")
-        if paused { try? FileManager.default.removeItem(at: p) }
-        else {
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: p.path, contents: nil)
-        }
-        Task { await refresh() }
-    }
-
-    var menuIcon: String {
-        if paused { return "pause.circle" }
-        switch local.status {
-        case "busy": return "bird.fill"
-        case "idle": return "bird"
-        case "blocked": return "moon.zzz"
-        default: return "exclamationmark.circle"
-        }
-    }
-}
-
-// MARK: - Panel
-
-struct Panel: View {
-    @ObservedObject var store: Store
-    @State private var tab = 0
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("Pool").tag(0); Text("Jobs").tag(1); Text("Settings").tag(2)
-            }
-            .pickerStyle(.segmented).labelsHidden()
-            .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 8)
-
-            Divider()
-
-            Group {
-                switch tab {
-                case 0: PoolTab(store: store)
-                case 1: JobsTab(store: store)
-                default: SettingsTab(store: store)
-                }
-            }
-            .frame(maxHeight: 340)
-
-            Divider()
-            HStack {
-                let free = store.stats.executors.compactMap(\.info.free_gb).reduce(0, +)
-                let ram = store.stats.executors.compactMap(\.info.ram_gb).reduce(0, +)
-                Text("Pool").foregroundStyle(.secondary)
-                Spacer()
-                Text(String(format: "%.1f GB free / %d GB", free, ram))
-                    .monospacedDigit().fontWeight(.semibold)
-            }
-            .font(.system(size: 11))
-            .padding(.horizontal, 14).padding(.vertical, 8)
-            Divider()
-            Button { NSApplication.shared.terminate(nil) } label: {
-                HStack { Text("Quit FlockBar"); Spacer(); Text("⌘Q").foregroundStyle(.secondary) }
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).keyboardShortcut("q")
-            .font(.system(size: 12))
-            .padding(.horizontal, 14).padding(.vertical, 9)
-        }
-        .frame(width: 330)
-    }
-}
-
-struct Badge: View {
-    let text: String; let color: Color
-    var body: some View {
-        Text(text).font(.system(size: 9.5, weight: .semibold))
-            .padding(.horizontal, 7).padding(.vertical, 2.5)
-            .background(color.opacity(0.18)).foregroundStyle(color)
-            .clipShape(Capsule())
-    }
-}
-
-struct PoolTab: View {
-    @ObservedObject var store: Store
-
-    func badge(_ e: Executor) -> (String, Color) {
-        if e.busy { return ("working", .orange) }
-        if let s = e.info.state, s.hasPrefix("standing by") { return ("standing by", .secondary) }
-        return ("idle", .green)
-    }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text(store.paused ? "Paused" : store.local.status == "busy"
-                         ? "This Mac · working" : "This Mac · \(store.local.status)")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.secondary).textCase(.uppercase)
-                    Spacer()
-                    if let me = store.stats.executors.first(where: { $0.name == store.myName }),
-                       let chip = me.info.chip, let ram = me.info.ram_gb {
-                        Text("\(chip) · \(ram) GB").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 14).padding(.vertical, 8)
-
-                if store.stats.executors.isEmpty {
-                    Text(store.serverOK ? "No Macs online in the last 5 min"
-                                        : "Can't reach the pool server")
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                        .padding(14)
-                }
-                ForEach(store.stats.executors) { e in
-                    let (txt, col) = badge(e)
-                    VStack(spacing: 4) {
-                        HStack {
-                            Text(e.name).font(.system(size: 12.5, weight: .semibold))
-                            Badge(text: txt, color: col)
-                            Spacer()
-                            if let f = e.info.free_gb {
-                                Text(String(format: "%.1f GB free", f))
-                                    .font(.system(size: 11)).monospacedDigit()
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if let f = e.info.free_gb, let r = e.info.ram_gb, r > 0 {
-                            ProgressView(value: f, total: Double(r))
-                                .progressViewStyle(.linear).controlSize(.small)
-                        }
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 7)
-                    Divider().padding(.leading, 14)
-                }
-            }
-        }
-    }
-}
-
-struct JobsTab: View {
-    @ObservedObject var store: Store
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                if store.jobs.isEmpty {
-                    Text("No jobs yet — macflock submit embed -m <model> -i file.jsonl")
-                        .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center).padding(16)
-                }
-                ForEach(store.jobs) { j in
-                    VStack(spacing: 4) {
-                        HStack {
-                            Badge(text: j.kind, color: j.kind == "embed" ? .blue : .purple)
-                            Text(j.model).font(.system(size: 12, weight: .semibold))
-                                .lineLimit(1)
-                            Spacer()
-                            if j.failed > 0 { Badge(text: "\(j.failed) failed", color: .red) }
-                            Text("\(j.done)/\(j.total)")
-                                .font(.system(size: 11)).monospacedDigit()
-                                .foregroundStyle(j.done == j.total ? .green : .secondary)
-                        }
-                        ProgressView(value: Double(j.done), total: Double(max(j.total, 1)))
-                            .progressViewStyle(.linear).controlSize(.small)
-                            .tint(j.running > 0 ? .orange : .green)
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 7)
-                    Divider().padding(.leading, 14)
-                }
-            }
-        }
-    }
-}
-
-struct SettingsTab: View {
-    @ObservedObject var store: Store
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(get: { !store.paused }, set: { _ in store.togglePause() })) {
-                Text("Pull jobs when this Mac is idle").font(.system(size: 12))
-            }
-            .toggleStyle(.switch).controlSize(.small)
-
-            Button("Open Web Dashboard") {
-                if let u = URL(string: "\(store.server)/?token=\(store.token)") {
-                    NSWorkspace.shared.open(u)
-                }
-            }
-            .font(.system(size: 12))
-
-            Divider()
-            Group {
-                row("Server", store.server.isEmpty ? "not joined" : store.server)
-                row("Executor", store.local.status + (store.local.reason.map { " — \($0)" } ?? ""))
-                row("This Mac", store.myName)
-            }
-        }
-        .padding(14)
-        Spacer()
-    }
-    func row(_ k: String, _ v: String) -> some View {
-        HStack(alignment: .top) {
-            Text(k).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
-            Text(v).textSelection(.enabled)
-            Spacer()
-        }
-        .font(.system(size: 11))
-    }
-}
-
-// MARK: - App
+// macflock lives in the menu bar: no window, no Dock icon. The panel shows
+// the pool, and every setting (this Mac's and, on the host, the pool's) is
+// changed right here. The bundled `macflock` binary does the work.
 
 @main
 struct FlockBarApp: App {
-    @StateObject private var store = Store()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @StateObject private var store = PoolStore()
 
-    init() { NSApplication.shared.setActivationPolicy(.accessory) }
+    init() { Theme.registerFonts() }
 
     var body: some Scene {
         MenuBarExtra {
-            Panel(store: store)
+            MenuPanel()
+                .environmentObject(store)
         } label: {
-            Image(systemName: store.menuIcon)
+            Image(nsImage: MenuIcon.image(store.menuIcon))
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory) // menu bar only, even when run outside the bundle
+    }
+}
+
+enum PanelTab: String, CaseIterable, Identifiable {
+    case pool = "Pool"
+    case mine = "This Mac"
+    case host = "Host"
+    var id: String { rawValue }
+}
+
+struct MenuPanel: View {
+    @EnvironmentObject var store: PoolStore
+    @State private var tab: PanelTab = .pool
+
+    private var tabs: [PanelTab] { store.hosting ? PanelTab.allCases : [.pool, .mine] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            Divider().overlay(Color.line)
+
+            if !store.joined && !store.hosting {
+                SetupView()
+            } else {
+                TabBar(tabs: tabs, selection: $tab).padding(.horizontal, 12).padding(.top, 10)
+                Group {
+                    switch tabs.contains(tab) ? tab : .pool {
+                    case .pool: PoolTab()
+                    case .mine: ThisMacTab()
+                    case .host: HostTab()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            StatusLine()
+            Divider().overlay(Color.line)
+            footer
+        }
+        .frame(width: 340)
+        .background(Color.white)
+        .foregroundStyle(Color.ink)
+        .preferredColorScheme(.light)
+        .disabled(store.busyAction != nil)
+        .onAppear { Task { await store.loadConfig() } }
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            LogoMark(size: 18)
+            Text("macflock").font(Theme.serif(17))
+            Spacer()
+            Text(store.headerLabel)
+                .font(Theme.sans(11)).foregroundStyle(Color.ink3).lineLimit(1).truncationMode(.tail)
+        }
+        .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            Toggle(isOn: Binding(get: { store.openAtLogin }, set: { store.setOpenAtLogin($0) })) {
+                Text("Open at login").font(Theme.sans(11.5))
+            }
+            .toggleStyle(.checkbox)
+            Spacer()
+            Button {
+                NSApplication.shared.terminate(nil)
+            } label: {
+                Text("Quit").font(Theme.sans(11.5, .semibold))
+            }
+            .buttonStyle(.plain).foregroundStyle(Color.ink2).keyboardShortcut("q")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
+    }
+}
+
+// MARK: - Tabs
+
+struct TabBar: View {
+    var tabs: [PanelTab]
+    @Binding var selection: PanelTab
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(tabs) { t in
+                Button { selection = t } label: {
+                    Text(t.rawValue)
+                        .font(Theme.sans(12, .semibold))
+                        .foregroundStyle(selection == t ? Color.ink : Color.ink3)
+                        .frame(maxWidth: .infinity).frame(height: 26)
+                        .background(selection == t ? Color.white : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+                        .shadow(color: .black.opacity(selection == t ? 0.06 : 0), radius: 2, y: 1)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color.soft, in: RoundedRectangle(cornerRadius: 9))
+        .onAppear { if !tabs.contains(selection) { selection = .pool } }
+    }
+}
+
+/// The Macs in the pool and the job running now.
+struct PoolTab: View {
+    @EnvironmentObject var store: PoolStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if store.joined && !store.workerUp {
+                HStack(alignment: .center, spacing: 10) {
+                    Text("This Mac is in the pool but isn't working for it yet.")
+                        .font(Theme.sans(11.5)).foregroundStyle(Color.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Start working") { Task { await store.startWorker() } }
+                        .buttonStyle(OrangeButtonStyle())
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                Divider().overlay(Color.line).padding(.horizontal, 14)
+            }
+            if !store.joined {
+                Note("This Mac hosts the pool but doesn't work for it. Join it from the Host tab.")
+            } else if store.executors.isEmpty {
+                Note(store.serverOK ? "No Macs online yet." : "Can't reach the pool right now.")
+            } else {
+                ForEach(store.executors) { m in MacRow(mac: m, isMe: m.name == store.myName) }
+            }
+
+            if let job = store.jobs.first(where: { !$0.isFinished }) {
+                Divider().overlay(Color.line).padding(.horizontal, 14)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 7) {
+                        Chip(text: job.kind, style: job.kind == "embed" ? .embed : .chat)
+                        Text(job.model).font(Theme.sans(12, .semibold)).lineLimit(1)
+                        Spacer()
+                        Text("\(job.done)/\(job.total)").font(Theme.mono(11)).foregroundStyle(Color.ink3)
+                    }
+                    Bar(value: job.progress, height: 4)
+                }
+                .padding(14)
+            }
+
+            if store.joined {
+                Divider().overlay(Color.line).padding(.horizontal, 14)
+                HStack {
+                    Toggle(isOn: Binding(get: { !store.paused }, set: { _ in store.togglePause() })) {
+                        Text("This Mac works when idle").font(Theme.sans(12))
+                    }
+                    .toggleStyle(.switch).controlSize(.mini).tint(Color.brand)
+                    Spacer()
+                    Button("Dashboard") { store.openDashboard() }
+                        .buttonStyle(.plain).font(Theme.sans(11.5, .semibold)).foregroundStyle(Color.brandDeep)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct MacRow: View {
+    var mac: Executor
+    var isMe: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 7) {
+                StatusDot(status: mac.status)
+                Text(mac.name).font(Theme.sans(12.5, .semibold)).lineLimit(1)
+                if isMe { Text("this Mac").font(Theme.sans(10.5)).foregroundStyle(Color.ink3) }
+                Spacer()
+                Text(String(format: "%.1f GB free", mac.freeGB))
+                    .font(Theme.mono(10.5)).foregroundStyle(Color.ink3)
+            }
+            Bar(value: mac.ramGB > 0 ? mac.freeGB / Double(mac.ramGB) : 0, fill: Theme.memory, height: 4)
+            Text(detail).font(Theme.sans(10.5)).foregroundStyle(Color.ink3).lineLimit(1)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 7)
+    }
+
+    private var detail: String {
+        var parts = [mac.chipName]
+        if let e = mac.info.engines, !e.isEmpty { parts.append(e.joined(separator: " + ")) }
+        if let p = mac.info.power { parts.append(p) }
+        if let r = mac.standbyReason { parts.append("standing by: \(r)") }
+        else if let s = mac.info.settings { parts.append(s.summary) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// This Mac's settings. Each follows the pool's default until changed here.
+struct ThisMacTab: View {
+    @EnvironmentObject var store: PoolStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SettingsEditor(
+                values: store.config.effective,
+                pool: store.config.pool,
+                overrides: store.config.overrides,
+                onSet: { k, v in Task { await store.setMine(k, v) } },
+                onReset: { k in Task { await store.followPool(k) } }
+            )
+            Text(store.config.gate.isEmpty ? "Right now: this Mac would take work." : "Right now: standing by, \(store.config.gate).")
+                .font(Theme.sans(11)).foregroundStyle(Color.ink3)
+                .padding(.horizontal, 14).padding(.top, 6)
+            if store.joined {
+                HStack {
+                    Spacer()
+                    Button("Leave pool") { Task { await store.leavePool() } }
+                        .buttonStyle(.plain).font(Theme.sans(11.5, .semibold)).foregroundStyle(Color.ink2)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+            }
+        }
+        .padding(.top, 8)
+    }
+}
+
+/// On the Mac that hosts the pool: defaults for every Mac, and joining.
+struct HostTab: View {
+    @EnvironmentObject var store: PoolStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let cmd = store.joinCommand {
+                VStack(alignment: .leading, spacing: 6) {
+                    SectionLabel(text: "ADD A MAC")
+                    HStack(spacing: 8) {
+                        Text(cmd).font(Theme.mono(11)).lineLimit(1).truncationMode(.middle)
+                            .padding(.horizontal, 8).frame(height: 26)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.soft, in: RoundedRectangle(cornerRadius: 7))
+                        Button("Copy") { store.copyJoinCommand() }.buttonStyle(GhostButtonStyle()).controlSize(.small)
+                    }
+                    Text("Install macflock on the other Mac, then run this there, or paste the token into its menu.")
+                        .font(Theme.sans(10.5)).foregroundStyle(Color.ink3).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14).padding(.top, 10)
+            }
+
+            SectionLabel(text: "DEFAULTS FOR EVERY MAC").padding(.horizontal, 14).padding(.top, 6)
+            SettingsEditor(
+                values: store.config.pool,
+                pool: nil,
+                overrides: SettingOverrides(),
+                onSet: { k, v in Task { await store.setPool(k, v) } },
+                onReset: { _ in }
+            )
+            Text("A Mac that changed a setting in its own This Mac tab keeps its choice.")
+                .font(Theme.sans(10.5)).foregroundStyle(Color.ink3).padding(.horizontal, 14)
+
+            HStack {
+                if !store.joined {
+                    Button("Join this Mac too") {
+                        Task { await store.join(token: store.config.host_token ?? "", address: "http://127.0.0.1:\(store.config.host_port ?? 8000)") }
+                    }
+                    .buttonStyle(.plain).font(Theme.sans(11.5, .semibold)).foregroundStyle(Color.brandDeep)
+                }
+                Spacer()
+                Button("Stop pool") { Task { await store.stopPool() } }
+                    .buttonStyle(.plain).font(Theme.sans(11.5, .semibold)).foregroundStyle(Color.ink2)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+        }
+    }
+}
+
+// MARK: - Settings editor
+
+/// Rows for the five settings. With `pool` set, rows show whether a value is
+/// this Mac's own or the pool's, and can go back to the pool's.
+struct SettingsEditor: View {
+    var values: PoolSettings
+    var pool: PoolSettings?
+    var overrides: SettingOverrides
+    var onSet: (SettingKey, String) -> Void
+    var onReset: (SettingKey) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row(.idle) {
+                ValueStepper(choices: SettingKey.idleChoices, value: values.idleMinutes,
+                             label: { Self.show(.idle, idle: $0) }) { onSet(.idle, Fmt.minutes($0)) }
+            }
+            row(.charger) {
+                Toggle("", isOn: Binding(get: { values.require_ac }, set: { onSet(.charger, Fmt.onOff($0)) }))
+                    .toggleStyle(.switch).controlSize(.mini).tint(Color.brand).labelsHidden()
+            }
+            row(.battery, dimmed: values.require_ac) {
+                ValueStepper(choices: SettingKey.batteryChoices, value: values.battery_floor,
+                             label: { "\($0)%" }) { onSet(.battery, String($0)) }
+            }
+            row(.memory) {
+                ValueStepper(choices: SettingKey.memoryChoices, value: values.min_free_gb,
+                             label: { "\(Fmt.gb($0)) GB" }) { onSet(.memory, Fmt.gb($0)) }
+            }
+            row(.heat) {
+                Toggle("", isOn: Binding(get: { values.pause_when_hot }, set: { onSet(.heat, Fmt.onOff($0)) }))
+                    .toggleStyle(.switch).controlSize(.mini).tint(Color.brand).labelsHidden()
+            }
+        }
+    }
+
+    static func show(_ key: SettingKey, idle: Double = 0) -> String {
+        idle == 0 ? "Don't wait" : "\(Fmt.minutes(idle)) min"
+    }
+
+    /// The pool's value for key, as shown next to "Pool default".
+    private func poolValue(_ key: SettingKey, _ p: PoolSettings) -> String {
+        switch key {
+        case .idle: return Self.show(.idle, idle: p.idleMinutes)
+        case .charger: return p.require_ac ? "on" : "off"
+        case .battery: return "\(p.battery_floor)%"
+        case .memory: return "\(Fmt.gb(p.min_free_gb)) GB"
+        case .heat: return p.pause_when_hot ? "on" : "off"
+        }
+    }
+
+    @ViewBuilder
+    private func row<C: View>(_ key: SettingKey, dimmed: Bool = false, @ViewBuilder control: () -> C) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(key.title).font(Theme.sans(12))
+                if let pool {
+                    if key.isOverridden(overrides) {
+                        HStack(spacing: 4) {
+                            Text("This Mac's choice").foregroundStyle(Color.brandDeep)
+                            Button("use pool's (\(poolValue(key, pool)))") { onReset(key) }
+                                .buttonStyle(.plain).foregroundStyle(Color.ink3).underline()
+                        }
+                        .font(Theme.sans(10))
+                    } else {
+                        Text("Pool default · change it to choose your own")
+                            .font(Theme.sans(10)).foregroundStyle(Color.ink3)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+            control()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 6)
+        .opacity(dimmed ? 0.45 : 1)
+    }
+}
+
+/// − value + : steps through a list of sensible choices. Always visible,
+/// unlike a pop-up menu, and one click to undo.
+struct ValueStepper<T: Comparable & Hashable>: View {
+    var choices: [T]
+    var value: T
+    var label: (T) -> String
+    var onChange: (T) -> Void
+
+    private var list: [T] { choices.contains(value) ? choices : (choices + [value]).sorted() }
+    private var index: Int { list.firstIndex(of: value) ?? 0 }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            step("minus", enabled: index > 0) { onChange(list[index - 1]) }
+            Text(label(value))
+                .font(Theme.sans(11.5, .semibold)).monospacedDigit()
+                .lineLimit(1).frame(width: 66)
+            step("plus", enabled: index < list.count - 1) { onChange(list[index + 1]) }
+        }
+        .frame(height: 24)
+        .background(Color.soft, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.line2, lineWidth: 1))
+    }
+
+    private func step(_ icon: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 9, weight: .bold))
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(enabled ? Color.ink2 : Color.ink3.opacity(0.4))
+        .disabled(!enabled)
+    }
+}
+
+// MARK: - Setup
+
+/// Shown until this Mac hosts or joins a pool.
+struct SetupView: View {
+    @EnvironmentObject var store: PoolStore
+    @State private var token = ""
+    @State private var address = ""
+    @State private var byAddress = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Put this Mac in a flock.").font(Theme.serif(20))
+                Text("It only works while you're away from it, on your terms.")
+                    .font(Theme.sans(11.5)).foregroundStyle(Color.ink2)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                SectionLabel(text: "JOIN A POOL")
+                Field(label: "Pool token", hint: "from the host's menu, e.g. 6fd9aa86…", text: $token)
+                if byAddress {
+                    Field(label: "Pool address", hint: "e.g. my-macbook.local:8000", text: $address)
+                } else {
+                    Button("Not on the same Wi-Fi? Join by address") { byAddress = true }
+                        .buttonStyle(.plain).font(Theme.sans(11)).foregroundStyle(Color.ink3).underline()
+                }
+                Button("Join") { Task { await store.join(token: token, address: byAddress ? address : "") } }
+                    .buttonStyle(OrangeButtonStyle())
+                    .disabled(token.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .padding(.top, 2)
+            }
+
+            Divider().overlay(Color.line)
+
+            VStack(alignment: .leading, spacing: 6) {
+                SectionLabel(text: "OR HOST ONE HERE")
+                Text("This Mac keeps the queue and joins it. Other Macs on your Wi-Fi find it by themselves.")
+                    .font(Theme.sans(11.5)).foregroundStyle(Color.ink2).fixedSize(horizontal: false, vertical: true)
+                Button("Start a pool") { Task { await store.startPool() } }
+                    .buttonStyle(GhostButtonStyle())
+            }
+
+            if !store.ollamaUp {
+                Text("Ollama isn't running. Install it: brew install ollama && brew services start ollama")
+                    .font(Theme.sans(10.5)).foregroundStyle(Color.ink3).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(14)
+    }
+}
+
+/// A labelled text box with a visible border, so it reads as a field.
+struct Field: View {
+    var label: String
+    var hint: String
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(Theme.sans(11.5, .semibold)).foregroundStyle(Color.ink2)
+            TextField("", text: $text, prompt: Text(hint).foregroundColor(Color.ink3))
+                .textFieldStyle(.plain)
+                .font(Theme.mono(12))
+                .padding(.horizontal, 10)
+                .frame(height: 30)
+                .background(Color.soft, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.line2, lineWidth: 1))
+        }
+    }
+}
+
+// MARK: - Small pieces
+
+struct Note: View {
+    var text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text).font(Theme.sans(12)).foregroundStyle(Color.ink2)
+            .padding(14).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// What the last action did, or a spinner while it runs.
+struct StatusLine: View {
+    @EnvironmentObject var store: PoolStore
+
+    var body: some View {
+        if let busy = store.busyAction {
+            HStack(spacing: 8) { Spinner(); Text(busy + "…").font(Theme.sans(11)).foregroundStyle(Color.ink2) }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+        } else if !store.message.isEmpty {
+            HStack(alignment: .top) {
+                Text(store.message).font(Theme.sans(11)).foregroundStyle(Color.ink2)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button { store.message = "" } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                    .buttonStyle(.plain).foregroundStyle(Color.ink3)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8)
+        }
     }
 }
