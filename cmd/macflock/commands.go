@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,10 +82,37 @@ func cmdServer(args []string) error {
 	data := fs.String("data", config.DataDir(), "where the queue is stored")
 	token := fs.String("token", os.Getenv("MACFLOCK_TOKEN"), "pool token (default: generated and saved)")
 	noAnnounce := fs.Bool("no-announce", false, "don't advertise the pool on the local network")
+	daemon := fs.Bool("daemon", false, "run the pool in the background and start it on login")
+	stopIt := fs.Bool("stop", false, "stop a background pool on this Mac")
 	parse(fs, args)
 
+	if *stopIt {
+		if removeAgent(serverLabel) {
+			fmt.Printf("  %s pool stopped · jobs stay on disk for next time\n", green("✓"))
+		} else {
+			fmt.Println("  no background pool on this Mac (stop a foreground one with Ctrl+C)")
+		}
+		return nil
+	}
+	if *daemon {
+		var rest []string // same flags, minus --daemon
+		for _, a := range args {
+			if a != "--daemon" && a != "-daemon" {
+				rest = append(rest, a)
+			}
+		}
+		if err := installAgent(serverLabel, "server.log", append([]string{"server"}, rest...)...); err != nil {
+			return err
+		}
+		tok, _ := config.PoolToken(newToken)
+		fmt.Printf("  %s pool running in the background · starts on login\n", green("✓"))
+		fmt.Printf("  %s  macflock join %s\n", dim("join here  "), tok)
+		fmt.Printf("  %s  %s\n", dim("logs       "), dim(config.LogDir()+"/server.log"))
+		return nil
+	}
+
 	if *token == "" {
-		t, err := config.PoolToken(func() string { b := make([]byte, 9); rand.Read(b); return hex.EncodeToString(b) })
+		t, err := config.PoolToken(newToken)
 		if err != nil {
 			return err
 		}
@@ -103,6 +129,10 @@ func cmdServer(args []string) error {
 	port := ln.Addr().(*net.TCPAddr).Port
 	ctx, stop := signalCtx()
 	defer stop()
+	if *token == config.SavedPoolToken() { // the menu bar app and `config --pool` find it here
+		config.SaveLocalServer(config.LocalServer{Port: port, PID: os.Getpid()})
+		defer config.ClearLocalServer()
+	}
 
 	logger := log.New(os.Stderr, dim("pool ")+" ", log.Ltime)
 	srv := server.New(st, *token, logger)
@@ -139,12 +169,15 @@ func cmdServer(args []string) error {
 	return nil
 }
 
+func newToken() string { b := make([]byte, 9); rand.Read(b); return hex.EncodeToString(b) }
+
 // ---------- join / run / pause ----------
 
 func cmdJoin(args []string) error {
 	fs := flag.NewFlagSet("join", flag.ExitOnError)
 	name := fs.String("name", "", "how this Mac appears in the pool")
 	daemon := fs.Bool("daemon", false, "run in the background and start on login")
+	force := fs.Bool("force", false, "save the pool even if it can't be reached right now")
 	pos := parse(fs, args)
 
 	var url, token string
@@ -152,12 +185,25 @@ func cmdJoin(args []string) error {
 	case 1:
 		token = pos[0]
 		fmt.Print(dim("  looking for a pool on this network… "))
-		url = mac.Discover(4 * time.Second)
-		if url == "" {
+		found := mac.DiscoverAll(3 * time.Second)
+		for _, u := range found { // the one that accepts this token
+			c := client.New(u, token)
+			c.HTTP.Timeout = 3 * time.Second
+			if _, err := c.Stats(); err == nil {
+				url = u
+				break
+			}
+		}
+		switch {
+		case url != "":
+			fmt.Println(green("found ") + url)
+		case len(found) > 0:
+			fmt.Println()
+			return fmt.Errorf("found %d pool(s) nearby, but none accepted that token. Check it, or pass the address: macflock join http://<pool-mac>:8000 %s", len(found), token)
+		default:
 			fmt.Println()
 			return errors.New("no pool found nearby. Pass its address: macflock join http://<pool-mac>:8000 " + token)
 		}
-		fmt.Println(green("found ") + url)
 	case 2:
 		url, token = pos[0], pos[1]
 		if !strings.HasPrefix(url, "http") {
@@ -174,6 +220,8 @@ func cmdJoin(args []string) error {
 	switch {
 	case err != nil && strings.Contains(err.Error(), "token"):
 		return errors.New("the pool rejected that token")
+	case err != nil && !*force:
+		return fmt.Errorf("can't reach a pool at %s (%v). Check the address, or save it anyway with --force", url, err)
 	case err != nil:
 		fmt.Println("  " + orange("!") + " pool not reachable right now (" + err.Error() + "); saving anyway")
 	default:
@@ -184,12 +232,13 @@ func cmdJoin(args []string) error {
 	} else {
 		fmt.Printf("  %s Ollama running · %d model(s): %s\n", green("✓"), len(models), strings.Join(models, ", "))
 	}
-	if err := config.Save(config.Config{Server: url, Token: token, Name: *name}); err != nil {
+	prev, _ := config.Load() // keep this Mac's own settings across pools
+	if err := config.Save(config.Config{Server: url, Token: token, Name: *name, Gate: prev.Gate}); err != nil {
 		return err
 	}
 	fmt.Printf("  %s joined as %s\n", green("✓"), bold(firstNonEmpty(*name, mac.ShortName())))
 	if *daemon {
-		if err := installDaemon(); err != nil {
+		if err := installAgent(workerLabel, "executor.log", "run"); err != nil {
 			return err
 		}
 		fmt.Printf("  %s running in the background · starts on login\n", green("✓"))
@@ -218,49 +267,33 @@ func ollamaModels() []string {
 	return names
 }
 
-const plist = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.macflock.executor</string>
-  <key>ProgramArguments</key><array><string>%s</string><string>run</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ProcessType</key><string>Background</string>
-  <key>StandardOutPath</key><string>%s</string>
-  <key>StandardErrorPath</key><string>%s</string>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin</string></dict>
-</dict></plist>
-`
-
-func installDaemon() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	exe, _ = filepath.EvalSymlinks(exe)
-	home, _ := os.UserHomeDir()
-	p := filepath.Join(home, "Library", "LaunchAgents", "com.macflock.executor.plist")
-	os.MkdirAll(filepath.Dir(p), 0o755)
-	os.MkdirAll(config.LogDir(), 0o755)
-	logf := filepath.Join(config.LogDir(), "executor.log")
-	if err := os.WriteFile(p, []byte(fmt.Sprintf(plist, exe, logf, logf)), 0o644); err != nil {
-		return err
-	}
-	domain := "gui/" + strconv.Itoa(os.Getuid())
-	exec.Command("launchctl", "bootout", domain, p).Run() // fine if it wasn't loaded
-	if out, err := exec.Command("launchctl", "bootstrap", domain, p).CombinedOutput(); err != nil {
-		return fmt.Errorf("launchctl: %s", strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 func cmdRun(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	daemon := fs.Bool("daemon", false, "work in the background and start on login")
+	stopIt := fs.Bool("stop", false, "stop the background worker (this Mac stays in the pool)")
+	parse(fs, args)
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
+	switch {
+	case *stopIt:
+		if removeAgent(workerLabel) {
+			fmt.Printf("  %s worker stopped · start again with: macflock run --daemon\n", green("✓"))
+		} else {
+			fmt.Println("  no background worker on this Mac")
+		}
+		return nil
+	case *daemon:
+		if err := installAgent(workerLabel, "executor.log", "run"); err != nil {
+			return err
+		}
+		fmt.Printf("  %s working for %s in the background · starts on login\n", green("✓"), cfg.Server)
+		return nil
+	}
 	ctx, stop := signalCtx()
 	defer stop()
+	defer config.WritePID("worker")()
 	err = executor.New(cfg, log.New(os.Stderr, "", log.Ltime)).Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil
@@ -310,6 +343,9 @@ func cmdSubmit(args []string) error {
 	model := fs.String("m", "", "model, e.g. nomic-embed-text")
 	in := fs.String("i", "", "input JSONL file")
 	system := fs.String("system", "", "system prompt (complete jobs)")
+	maxTokens := fs.Int("max-tokens", 0, "cap each answer at this many tokens (complete jobs)")
+	temperature := fs.Float64("temperature", -1, "sampling temperature, e.g. 0 for repeatable answers (complete jobs)")
+	engine := fs.String("engine", "ollama", "ollama, or mlx for Apple's MLX (complete jobs; model is a Hugging Face id)")
 	chunk := fs.Int("chunk", 0, "items per subtask (default 256 embed, 8 complete)")
 	out := fs.String("o", "", "save results here when the job finishes")
 	noWatch := fs.Bool("no-watch", false, "return right after submitting")
@@ -329,7 +365,17 @@ func cmdSubmit(args []string) error {
 	if *system != "" {
 		params["system"] = *system
 	}
-	res, err := p.Submit(api.SubmitJob{Kind: pos[0], Model: *model, Items: items, Params: params, ChunkSize: *chunk})
+	opts := map[string]any{}
+	if *maxTokens > 0 {
+		opts["num_predict"] = *maxTokens
+	}
+	if *temperature >= 0 {
+		opts["temperature"] = *temperature
+	}
+	if len(opts) > 0 {
+		params["options"] = opts
+	}
+	res, err := p.Submit(api.SubmitJob{Kind: pos[0], Model: *model, Engine: *engine, Items: items, Params: params, ChunkSize: *chunk})
 	if err != nil {
 		return err
 	}
@@ -353,10 +399,22 @@ func cmdSubmit(args []string) error {
 // watch draws a live progress line until the job finishes.
 func watch(p *client.Client, id string, nItems int, start time.Time) (api.JobStatus, error) {
 	var last time.Time
+	warned := false
 	for {
 		s, err := p.Job(id)
 		if err != nil {
 			return s, err
+		}
+		if s.NoTaker && !warned && time.Since(start) > 5*time.Second {
+			warned = true
+			hint := "pull it on a Mac: ollama pull " + s.Model
+			if s.Engine == api.EngineMLX {
+				hint = "install MLX on a Mac: uv tool install mlx-lm"
+			}
+			if tty {
+				fmt.Print("\r\033[K")
+			}
+			fmt.Printf("  %s no Mac online can run %s yet · %s\n", red("!"), s.Model, hint)
 		}
 		el := time.Since(start).Seconds()
 		doneItems := float64(nItems) * float64(s.Done) / float64(max(1, s.Subtasks))
@@ -516,7 +574,13 @@ func cmdBench(args []string) error {
 	chunk := fs.Int("chunk", 0, "items per subtask")
 	length := fs.Int("words", 60, "words per synthetic item")
 	jsonOut := fs.String("json", "", "also save the numbers to this file")
+	engine := fs.String("engine", "ollama", "ollama, or mlx (complete only)")
 	parse(fs, args)
+	modelSet := false
+	fs.Visit(func(f *flag.Flag) { modelSet = modelSet || f.Name == "m" })
+	if *engine == api.EngineMLX && !modelSet {
+		*model, *kind = "mlx-community/Qwen2.5-1.5B-Instruct-4bit", "complete"
+	}
 
 	p, err := pool()
 	if err != nil {
@@ -533,15 +597,20 @@ func cmdBench(args []string) error {
 		for k := range ws {
 			ws[k] = words[r.Intn(len(words))]
 		}
-		key := "text"
 		if *kind == "complete" {
-			key = "prompt"
+			items[i] = api.Item{"id": i, "prompt": "Write one short sentence using these words: " + strings.Join(ws[:min(8, len(ws))], " ") + "\nSentence:"}
+		} else {
+			items[i] = api.Item{"id": i, "text": strings.Join(ws, " ")}
 		}
-		items[i] = api.Item{"id": i, key: strings.Join(ws, " ")}
 	}
-	fmt.Printf("  %s bench · %s × %s on %s · %d Mac(s) online\n", orange("●"), fmtInt(*n), *kind, *model, len(st.Executors))
+	var params map[string]any
+	if *kind == "complete" {
+		// Fixed-length, repeatable generations, so runs compare fairly.
+		params = map[string]any{"options": map[string]any{"num_predict": 48, "temperature": 0, "seed": 7, "repeat_penalty": 1.15}}
+	}
+	fmt.Printf("  %s bench · %s × %s on %s (%s) · %d Mac(s) online\n", orange("●"), fmtInt(*n), *kind, *model, *engine, len(st.Executors))
 	start := time.Now()
-	res, err := p.Submit(api.SubmitJob{Kind: *kind, Model: *model, Items: items, ChunkSize: *chunk})
+	res, err := p.Submit(api.SubmitJob{Kind: *kind, Model: *model, Engine: *engine, Items: items, Params: params, ChunkSize: *chunk})
 	if err != nil {
 		return err
 	}
@@ -609,20 +678,26 @@ func cmdDoctor(args []string) error {
 	ok(true, "idle", fmt.Sprintf("%.0fs since last keyboard or mouse input", idle))
 	ok(onAC, "power", map[bool]string{true: "on AC", false: "on battery"}[onAC]+fmt.Sprintf(" · %d%%", pct))
 	ok(limit >= 80, "heat", fmt.Sprintf("CPU speed limit %d%%", limit))
-	ok(free >= 6, "free memory", fmt.Sprintf("%.1f GB (macOS estimate) · %.1f GB (vm_stat pages)", free, mac.VMStatFreeGB()))
+	ok(true, "free memory", fmt.Sprintf("%.1f GB (macOS estimate) · %.1f GB (vm_stat pages)", free, mac.VMStatFreeGB()))
 	if m := ollamaModels(); m == nil {
 		ok(false, "ollama", "not running (brew install ollama && ollama serve)")
 	} else {
 		ok(len(m) > 0, "ollama", fmt.Sprintf("%d model(s) %s", len(m), strings.Join(m, ", ")))
+	}
+	if p := executor.MLXServerPath(); p != "" {
+		ok(true, "mlx", "mlx-lm found · runs --engine mlx jobs (text generation)")
+	} else {
+		ok(true, "mlx", dim("optional, not installed (uv tool install mlx-lm)"))
 	}
 	_, dnssd := exec.LookPath("dns-sd")
 	ok(dnssd == nil, "bonjour", map[bool]string{true: "available (join <token> finds pools nearby)", false: "dns-sd not found"}[dnssd == nil])
 	ts := mac.TailscaleName()
 	ok(ts != "", "tailscale", firstNonEmpty(ts, "not running (needed only for Macs on other networks)"))
 	if cfg, err := config.Load(); err == nil {
-		g := cfg.GateSettings()
-		verdict := executor.Gate(g)
+		set := cfg.Settings()
+		verdict := executor.Gate(set)
 		ok(verdict == "", "worker gate", firstNonEmpty(verdict, "open: this Mac would pull work right now"))
+		fmt.Printf("  %s %-14s %s\n", dim("·"), "settings", executor.Describe(set)+dim("   (macflock config)"))
 		fmt.Printf("  %s %-14s %s\n", dim("·"), "pool", cfg.Server)
 	} else {
 		ok(false, "pool", "not joined yet")

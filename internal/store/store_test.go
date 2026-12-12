@@ -196,3 +196,65 @@ func TestReleaseDoesNotCountAsAttempt(t *testing.T) {
 		s.Fail(sub.ID, api.Fail{Executor: "m3-air", Attempt: sub.Attempt, Release: true})
 	}
 }
+
+func TestPoolSettingsPersist(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Settings() != api.DefaultSettings() {
+		t.Fatal("a new pool should start with the default settings")
+	}
+	want := api.DefaultSettings()
+	want.BatteryFloor, want.RequireAC = 30, false
+	if err := s.SetSettings(want); err != nil {
+		t.Fatal(err)
+	}
+	bad := want
+	bad.BatteryFloor = 101
+	if s.SetSettings(bad) == nil || s.Settings() != want {
+		t.Fatal("invalid settings must be rejected and leave the old ones")
+	}
+	s2, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.Settings() != want {
+		t.Fatalf("settings lost on restart: %+v", s2.Settings())
+	}
+}
+
+// Each Mac only gets jobs it can run; a job no online Mac can run says so.
+func TestClaimMatchesEngineAndModel(t *testing.T) {
+	s, _ := newStore(t)
+	mlxJob, err := s.Submit(api.SubmitJob{Kind: "complete", Model: "mlx-community/Qwen2.5-1.5B-Instruct-4bit", Engine: "mlx", Items: items(4), ChunkSize: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedJob, _ := s.Submit(api.SubmitJob{Kind: "embed", Model: "nomic-embed-text", Items: items(4), ChunkSize: 4})
+
+	ollamaMac := api.ExecInfo{Engines: []string{"ollama"}, Models: []string{"nomic-embed-text:latest"}}
+	got := s.Claim("air-m3", ollamaMac)
+	if got == nil || got.JobID != embedJob.JobID {
+		t.Fatalf("Ollama-only Mac should skip the MLX job and take the embed job, got %+v", got)
+	}
+	if st, _ := s.JobStatus(mlxJob.JobID); !st.NoTaker {
+		t.Fatal("MLX job with no MLX Mac online should be flagged")
+	}
+	mlxMac := api.ExecInfo{Engines: []string{"ollama", "mlx"}}
+	got = s.Claim("air-m5", mlxMac)
+	if got == nil || got.JobID != mlxJob.JobID || got.Engine != "mlx" {
+		t.Fatalf("MLX Mac should take the MLX job, got %+v", got)
+	}
+}
+
+func TestSubmitRejectsMLXEmbeddings(t *testing.T) {
+	s, _ := newStore(t)
+	if _, err := s.Submit(api.SubmitJob{Kind: "embed", Model: "x", Engine: "mlx", Items: items(1)}); err == nil {
+		t.Fatal("MLX embed jobs should be rejected")
+	}
+	if _, err := s.Submit(api.SubmitJob{Kind: "complete", Model: "x", Engine: "tpu", Items: items(1)}); err == nil {
+		t.Fatal("unknown engines should be rejected")
+	}
+}

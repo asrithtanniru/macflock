@@ -64,6 +64,7 @@ type job struct {
 	ID        string         `json:"id"`
 	Kind      string         `json:"kind"`
 	Model     string         `json:"model"`
+	Engine    string         `json:"engine,omitempty"` // "" means ollama (jobs from 0.2)
 	Params    map[string]any `json:"params"`
 	NItems    int            `json:"n_items"`
 	CreatedAt int64          `json:"created_at"`
@@ -84,6 +85,7 @@ type Store struct {
 	executors map[string]*executor
 	now       func() time.Time
 	wake      chan struct{} // closed and replaced whenever work becomes claimable
+	settings  api.Settings  // the pool's defaults for every Mac
 }
 
 func Open(dir string) (*Store, error) {
@@ -92,7 +94,30 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
 	}
+	s.settings = api.DefaultSettings()
+	readJSON(filepath.Join(dir, "settings.json"), &s.settings) // missing: defaults
 	return s, s.load()
+}
+
+// Settings returns the pool's defaults for every Mac.
+func (s *Store) Settings() api.Settings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settings
+}
+
+// SetSettings changes the pool's defaults and keeps them across restarts.
+func (s *Store) SetSettings(v api.Settings) error {
+	if err := v.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := writeJSON(filepath.Join(s.dir, "settings.json"), v); err != nil {
+		return err
+	}
+	s.settings = v
+	return nil
 }
 
 func (s *Store) load() error {
@@ -167,6 +192,13 @@ func (s *Store) Submit(req api.SubmitJob) (api.SubmitResult, error) {
 	if len(req.Items) == 0 || req.Model == "" {
 		return api.SubmitResult{}, fmt.Errorf("need a model and at least one item")
 	}
+	engine, err := api.NormEngine(req.Engine)
+	if err != nil {
+		return api.SubmitResult{}, err
+	}
+	if engine == api.EngineMLX && req.Kind == "embed" {
+		return api.SubmitResult{}, fmt.Errorf("the MLX engine runs text generation; use Ollama for embeddings")
+	}
 	chunk := req.ChunkSize
 	if chunk <= 0 {
 		chunk = 256
@@ -181,7 +213,7 @@ func (s *Store) Submit(req api.SubmitJob) (api.SubmitResult, error) {
 	for i := 0; i < len(req.Items); i += chunk {
 		chunks = append(chunks, req.Items[i:min(i+chunk, len(req.Items))])
 	}
-	j := &job{ID: newID(), Kind: req.Kind, Model: req.Model, Params: req.Params,
+	j := &job{ID: newID(), Kind: req.Kind, Model: req.Model, Engine: engine, Params: req.Params,
 		NItems: len(req.Items), CreatedAt: s.now().UnixMilli()}
 	jd := filepath.Join(s.dir, "jobs", j.ID)
 	if err := os.MkdirAll(filepath.Join(jd, "out"), 0o755); err != nil {
@@ -224,6 +256,9 @@ func (s *Store) Claim(name string, info api.ExecInfo) *api.Subtask {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, j := range s.order {
+		if !info.CanRun(j.Engine, j.Model) {
+			continue // another Mac has the engine or model; this one takes later jobs
+		}
 		for _, st := range j.subtasks {
 			if st.status != queued {
 				continue
@@ -233,7 +268,7 @@ func (s *Store) Claim(name string, info api.ExecInfo) *api.Subtask {
 			st.leaseUntil = s.now().Add(LeaseDuration)
 			s.touch(name, &info, true)
 			return &api.Subtask{ID: SubtaskID(j.ID, st.seq), JobID: j.ID, Seq: st.seq,
-				Attempt: st.attempts, Kind: j.Kind, Model: j.Model, Params: j.Params,
+				Attempt: st.attempts, Kind: j.Kind, Model: j.Model, Engine: j.Engine, Params: j.Params,
 				Items: st.items, LeaseSeconds: int(LeaseDuration.Seconds())}
 		}
 	}
@@ -362,7 +397,7 @@ func (s *Store) JobStatus(id string) (api.JobStatus, error) {
 	if j == nil {
 		return api.JobStatus{}, ErrNotFound
 	}
-	st := api.JobStatus{JobID: j.ID, Kind: j.Kind, Model: j.Model, NItems: j.NItems,
+	st := api.JobStatus{JobID: j.ID, Kind: j.Kind, Model: j.Model, Engine: j.Engine, NItems: j.NItems,
 		Subtasks: len(j.subtasks), ByExecutor: map[string]int{}, CreatedAt: j.CreatedAt}
 	var last time.Time
 	for _, t := range j.subtasks {
@@ -384,6 +419,15 @@ func (s *Store) JobStatus(id string) (api.JobStatus, error) {
 	st.Finished = st.Done+st.Failed == st.Subtasks
 	if st.Finished {
 		st.FinishedAt = last.UnixMilli()
+	}
+	if st.Queued > 0 && st.Running == 0 {
+		st.NoTaker = true
+		for _, e := range s.executors {
+			if s.now().Sub(e.lastSeen) <= onlineWindow && e.info.CanRun(j.Engine, j.Model) {
+				st.NoTaker = false
+				break
+			}
+		}
 	}
 	return st, nil
 }

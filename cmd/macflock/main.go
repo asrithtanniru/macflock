@@ -6,28 +6,42 @@ import (
 	"os"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 const usage = `macflock %s · your idle Macs, put to work
 
 Start a pool (on one Mac):
-  macflock server                       run the pool; prints the join command
+  macflock server                       run the pool here; prints the join command
+      --daemon                          run it in the background and start on login
+      --stop                            stop the background pool
 
 Join a Mac:
   macflock join <token>                 find the pool on this network and join
   macflock join <url> <token>           join a pool by address (e.g. over Tailscale)
-      --daemon                          run in the background and start on login
+      --daemon                          work in the background and start on login
       --name <name>                     how this Mac appears in the pool
   macflock run                          run the worker in the foreground
+      --daemon | --stop                 start or stop it in the background (on macOS 15+
+                                        the menu bar app is the reliable way: see README)
   macflock pause | resume               stop or restart pulling new work
+  macflock leave                        stop the worker and leave the pool
+
+Choose when a Mac works (applies within seconds, no restart):
+  macflock config                       this Mac's settings and where each comes from
+  macflock config set <setting> <value> this Mac only, e.g. battery-floor 30
+  macflock config unset <setting|all>   follow the pool's default again
+  macflock config --pool [set ...]      the pool's defaults for every Mac (on the host)
+      settings: idle-minutes, charger-only, battery-floor, min-free-gb, pause-when-hot
 
 Use the pool:
   macflock submit embed -m <model> -i file.jsonl      {"id","text"} per line
   macflock submit complete -m <model> -i file.jsonl   {"id","prompt"} per line
-      --system <text>  --chunk <n>  -o <out.jsonl>  --no-watch
+      --engine mlx                       run on Apple's MLX; -m is a Hugging Face id
+      --system <text>  --max-tokens <n>  --temperature <t>  --chunk <n>  -o <out.jsonl>  --no-watch
   macflock status [job]                 pool overview, or one job's progress
   macflock result <job> -o out.jsonl    download a finished job
   macflock bench -m <model> -n <items>  measure the pool and print shareable numbers
+      --engine mlx                       benchmark MLX text generation
 
   macflock doctor                       check what this Mac looks like to macflock
   macflock version
@@ -55,6 +69,10 @@ func main() {
 		err = cmdResult(args)
 	case "bench":
 		err = cmdBench(args)
+	case "config":
+		err = cmdConfig(args)
+	case "leave":
+		err = cmdLeave(args)
 	case "pause":
 		err = cmdPause(true)
 	case "resume":

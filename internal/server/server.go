@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -141,6 +142,27 @@ func (s *Server) Handler() http.Handler {
 			writeJSON(w, map[string]bool{"ok": true})
 		}
 	}))
+	// The pool's default settings. Every Mac reads them; only the Mac that
+	// hosts the pool can change them (the menu bar app or macflock config
+	// --pool on that Mac), since every member holds the same token.
+	m.HandleFunc("GET /settings", auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.st.Settings()) }))
+	m.HandleFunc("PUT /settings", auth(func(w http.ResponseWriter, r *http.Request) {
+		if !fromThisMac(r) {
+			httpErr(w, http.StatusForbidden, "pool settings can only be changed on the Mac that hosts the pool")
+			return
+		}
+		var v api.Settings
+		if !decode(w, r, &v) {
+			return
+		}
+		if err := s.st.SetSettings(v); err != nil {
+			httpErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		s.log.Printf("pool settings changed: idle %ds, charger-only %v, battery floor %d%%, min free %.1f GB, pause when hot %v",
+			v.IdleMinS, v.RequireAC, v.BatteryFloor, v.MinFreeGB, v.PauseWhenHot)
+		writeJSON(w, v)
+	}))
 	m.HandleFunc("GET /executors", auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.st.Executors()) }))
 	m.HandleFunc("GET /stats", auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, s.st.Stats()) }))
 	return m
@@ -173,6 +195,15 @@ func (s *Server) Watchdog(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func fromThisMac(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {

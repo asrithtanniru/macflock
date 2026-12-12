@@ -103,6 +103,18 @@ func (c *Client) Stats() (s api.Stats, err error) {
 	return
 }
 
+func (c *Client) Settings() (s api.Settings, err error) {
+	err = c.do("GET", "/settings", nil, &s)
+	return
+}
+
+// SetSettings changes the pool's defaults; the server accepts it only from
+// the Mac that hosts the pool.
+func (c *Client) SetSettings(v api.Settings) (s api.Settings, err error) {
+	err = c.do("PUT", "/settings", v, &s)
+	return
+}
+
 // Result streams a finished job's result body to w.
 func (c *Client) Result(id string, w io.Writer) error {
 	req, _ := http.NewRequest("GET", c.Base+"/jobs/"+id+"/result", nil)

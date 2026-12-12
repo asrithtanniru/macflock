@@ -155,6 +155,42 @@ var reBrowse = regexp.MustCompile(`\s(?:Add)\s+\d+\s+\d+\s+local\.\s+` + regexp.
 var reResolve = regexp.MustCompile(`can be reached at (\S+?)\.?:(\d+)`)
 
 // Discover looks for a macflock pool on the local network and returns its URL.
+// DiscoverAll lists every macflock pool advertised on this network, so a
+// joining Mac can pick the one that accepts its token (there may be more than
+// one, including a pool this Mac hosts itself).
+func DiscoverAll(timeout time.Duration) []string {
+	if _, err := exec.LookPath("dns-sd"); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "dns-sd", "-B", serviceType, "local")
+	out, err := cmd.StdoutPipe()
+	if err != nil || cmd.Start() != nil {
+		return nil
+	}
+	var names []string
+	seen := map[string]bool{}
+	sc := bufio.NewScanner(out)
+	for sc.Scan() { // runs until the timeout ends the browse
+		if m := reBrowse.FindStringSubmatch(sc.Text()); m != nil {
+			n := strings.TrimSpace(m[1])
+			if !seen[n] {
+				seen[n] = true
+				names = append(names, n)
+			}
+		}
+	}
+	cmd.Wait()
+	var urls []string
+	for _, n := range names {
+		if m := reResolve.FindStringSubmatch(streamFirstLine(3*time.Second, reResolve, "dns-sd", "-L", n, serviceType, "local")); m != nil {
+			urls = append(urls, "http://"+m[1]+":"+m[2])
+		}
+	}
+	return urls
+}
+
 func Discover(timeout time.Duration) string {
 	if _, err := exec.LookPath("dns-sd"); err != nil {
 		return ""
