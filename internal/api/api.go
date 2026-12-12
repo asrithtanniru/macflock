@@ -9,7 +9,8 @@ type Item = map[string]any
 type SubmitJob struct {
 	Kind      string         `json:"kind"` // "embed" | "complete"
 	Model     string         `json:"model"`
-	Items     []Item         `json:"items"` // embed: {id,text}; complete: {id,prompt}
+	Engine    string         `json:"engine,omitempty"` // "ollama" (default) | "mlx"
+	Items     []Item         `json:"items"`            // embed: {id,text}; complete: {id,prompt}
 	Params    map[string]any `json:"params,omitempty"`
 	ChunkSize int            `json:"chunk_size,omitempty"`
 }
@@ -26,6 +27,16 @@ type ExecInfo struct {
 	FreeGB float64 `json:"free_gb,omitempty"`
 	OS     string  `json:"os,omitempty"`
 	State  string  `json:"state,omitempty"`
+	Power  string  `json:"power,omitempty"` // "charger" or "battery 64%"
+
+	// What this Mac can run. Engines nil means an older worker: Ollama only,
+	// any model. Models are the Ollama models it has pulled.
+	Engines []string `json:"engines"` // no omitempty: [] (none) differs from absent (old worker)
+	Models  []string `json:"models,omitempty"`
+
+	// Settings are the rules this Mac is following right now (the pool's
+	// defaults with its own overrides on top), so the head can see them.
+	Settings *Settings `json:"settings,omitempty"`
 }
 
 type Claim struct {
@@ -48,6 +59,7 @@ type Subtask struct {
 	Attempt      int            `json:"attempt"`
 	Kind         string         `json:"kind"`
 	Model        string         `json:"model"`
+	Engine       string         `json:"engine,omitempty"`
 	Params       map[string]any `json:"params"`
 	Items        []Item         `json:"items"`
 	LeaseSeconds int            `json:"lease_seconds"`
@@ -80,8 +92,10 @@ type JobStatus struct {
 	JobID      string         `json:"job_id"`
 	Kind       string         `json:"kind"`
 	Model      string         `json:"model"`
+	Engine     string         `json:"engine,omitempty"`
 	NItems     int            `json:"n_items"`
 	Subtasks   int            `json:"subtasks"`
+	NoTaker    bool           `json:"no_taker,omitempty"` // queued work no online Mac can run (engine or model missing)
 	Done       int            `json:"done"`
 	Running    int            `json:"running"`
 	Queued     int            `json:"queued"`
