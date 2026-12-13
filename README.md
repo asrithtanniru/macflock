@@ -17,7 +17,6 @@ One command to install. Lives in your menu bar. Runs while you're away.</p>
 </p>
 
 <p>
-<a href="https://asrithtanniru.github.io/macflock/">Website</a> ·
 <a href="#install">Install</a> ·
 <a href="#start-a-pool">Usage</a> ·
 <a href="#you-decide-when-a-mac-works">Settings</a> ·
@@ -270,7 +269,7 @@ FlockBar/          the menu bar app (make app -> dist/macflock.app)
 examples/          real workloads: man page search and cheat sheet
 install.sh         the curl installer
 docs/assets/       README images
-site/              landing page (Next.js, static export, deployed to GitHub Pages)
+site/              landing page (Next.js, static export)
 ```
 
 [MIT licensed](LICENSE). Made by [@asrithtanniru](https://x.com/asrithtanniru).

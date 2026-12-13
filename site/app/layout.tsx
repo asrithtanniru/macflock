@@ -10,7 +10,7 @@ const DESCRIPTION =
   "A batch inference queue that runs on the idle Macs you already own. Open source, inspired by Apple's Minions paper.";
 
 // Link previews on X need absolute image URLs. Set SITE_URL to the deployed
-// address when building (e.g. SITE_URL=https://macflock.vercel.app npm run build).
+// address when building (on Vercel, set SITE_URL in the project's environment variables).
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.SITE_URL ?? "http://localhost:3000"),
   title: TITLE,
