@@ -7,7 +7,7 @@ const BLOCKS = [
   {
     mark: <MarkJoin />,
     h: <>Join a Mac.<br />The flock <em>finds</em> the work.</>,
-    p: "Install, paste one command, done. Each Mac pulls work from your pool over Tailscale. No open ports, no port forwarding, nothing listening.",
+    p: "Install with one command and paste the pool's token. Macs on the same Wi-Fi find the pool by themselves, anywhere else over Tailscale. Each Mac pulls its own work, so nothing on it waits for incoming connections.",
   },
   {
     mark: <MarkBatch />,
@@ -17,7 +17,7 @@ const BLOCKS = [
   {
     mark: <MarkAside />,
     h: <>You come back.<br />It <em>steps aside</em>.</>,
-    p: "A Mac only works when its owner has been away, it's on power and it's cool. Touch the trackpad and it finishes its chunk, unloads the model and hands your memory back.",
+    p: "A Mac only works on its owner's terms: away for a few minutes, on the charger, cool, with memory to spare. Every rule is a setting in the menu bar. Touch the trackpad and it finishes its chunk, unloads the model and hands your memory back.",
   },
 ];
 

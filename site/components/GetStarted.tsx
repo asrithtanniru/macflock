@@ -1,23 +1,22 @@
 "use client";
 import { useState } from "react";
 import { Check, Copy } from "./icons";
-import { GITHUB_URL } from "./site";
 
 const STEPS = [
   {
     t: "Install on every Mac",
-    d: "Ollama runs the models. macflock pulls the work.",
-    cmd: `brew install ollama && ollama pull nomic-embed-text\nuv tool install git+${GITHUB_URL}`,
+    d: "The menu bar app and the macflock command. Ollama runs the models.",
+    cmd: `curl -fsSL https://raw.githubusercontent.com/asrithtanniru/macflock/main/install.sh | sh\nbrew install ollama && ollama pull nomic-embed-text`,
   },
   {
     t: "Start a pool on one Mac",
-    d: "Postgres holds the queue. Pick any token you like.",
-    cmd: `git clone ${GITHUB_URL} && cd macflock\ndocker compose up -d\nMACFLOCK_TOKEN=<token> macflock server`,
+    d: "Click Start a pool in the menu bar. Or from Terminal:",
+    cmd: `macflock server`,
   },
   {
-    t: "Join every Mac",
-    d: "Runs in the background and starts on login.",
-    cmd: `macflock join http://<pool-mac>:8000 <token> --daemon`,
+    t: "Join the others",
+    d: "Paste the pool's token into the menu. Or from Terminal:",
+    cmd: `macflock join <token>`,
   },
 ];
 
@@ -57,7 +56,7 @@ export function GetStarted() {
           ))}
         </div>
         <p className="start-note">
-          Macs on different networks? Put them on the same <a href="https://tailscale.com">Tailscale</a> network and use the pool Mac&rsquo;s Tailscale name. Nothing else changes.
+          Macs on the same Wi-Fi find the pool by themselves. On different networks? Put them on <a href="https://tailscale.com">Tailscale</a> and join with the pool Mac&rsquo;s Tailscale name.
         </p>
       </div>
     </section>
