@@ -60,7 +60,7 @@ function Heal() {
 }
 
 const CARDS = [
-  { ui: <Battery />, c: "Runs on power by default. Battery is opt in, with a floor you choose." },
+  { ui: <Battery />, c: "On the charger by default. Battery, idle time, heat and memory are all settings, per Mac or for the whole pool." },
   { ui: <Thermal />, c: "Fanless Air getting warm? It backs off before you would ever notice." },
   { ui: <Memory />, c: "Loads a model only when the memory is actually free. Your tabs stay yours." },
   { ui: <Heal />, c: "Close the lid mid job. A 90 second lease hands the work to the next Mac." },

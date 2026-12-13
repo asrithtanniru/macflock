@@ -1,7 +1,6 @@
-import { CopyCommand } from "./CopyCommand";
 import { DawnArc } from "./DawnArc";
 import { Check, Chevron, Folder } from "./icons";
-import { PAPER_URL } from "./site";
+import { GITHUB_URL, PAPER_URL } from "./site";
 
 function Working({ label = "Flock is working" }: { label?: string }) {
   return <span className="status status-working"><span className="spin" />{label}</span>;
@@ -54,7 +53,7 @@ function FlockCard() {
   const macs = [
     { n: "m5-air", c: "Apple M5 · 16 GB", s: "Working", k: "working" },
     { n: "m3-air", c: "Apple M3 · 16 GB", s: "Standing by", k: "standby" },
-    { n: "rohans-mbp", c: "M2 Pro · 32 GB", s: "Idle", k: "idle" },
+    { n: "studio-mbp", c: "M2 Pro · 32 GB", s: "Idle", k: "idle" },
   ];
   return (
     <div className="card flock-card">
@@ -77,7 +76,6 @@ export function Hero() {
       <div className="container hero-grid">
         <div className="hero-copy">
           <a className="badge" href={PAPER_URL}>
-            <span className="badge-new">New</span>
             Inspired by Apple&rsquo;s Minions paper. Read it
             <Chevron size={13} />
           </a>
@@ -88,10 +86,13 @@ export function Hero() {
           </h1>
           <p className="lede">
             macflock turns the Macs you already own into one batch inference queue.
-            Every idle Mac pulls a slice of the job, and nothing runs while
-            you&rsquo;re using it.
+            Every idle Mac pulls a slice of the job, on Ollama or Apple&rsquo;s MLX,
+            and nothing runs while you&rsquo;re using it. It lives in your menu bar.
           </p>
-          <CopyCommand />
+          <div className="cta-row">
+            <a className="pill pill-orange pill-lg" href="#install">Install macflock</a>
+            <a className="pill pill-ghost pill-lg" href={GITHUB_URL}>View on GitHub</a>
+          </div>
         </div>
         <div className="hero-visual">
           <DawnArc />

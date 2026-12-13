@@ -1,8 +1,8 @@
 const POINTS = [
-  ["No cloud.", "Inference runs on Ollama, on machines you own. Nothing is sent anywhere else."],
-  ["No open ports.", "Macs pull work over your tailnet. Nothing on any Mac is listening."],
+  ["No cloud.", "Inference runs on Ollama or MLX, on machines you own. Nothing is sent anywhere else."],
+  ["Nothing listening.", "Macs pull their work from the pool, on your Wi-Fi or your tailnet. A worker opens no ports."],
   ["Token gated.", "Only Macs holding your pool token can claim work or read results."],
-  ["Open source.", "MIT licensed. Read every line, run your own server, fork it."],
+  ["Open source.", "MIT licensed. Read every line, run your own pool, fork it."],
 ];
 
 export function Night() {

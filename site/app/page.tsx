@@ -2,9 +2,11 @@ import { Nav } from "@/components/Nav";
 import { Hero } from "@/components/Hero";
 import { Features } from "@/components/Features";
 import { Understands } from "@/components/Understands";
+import { Results } from "@/components/Results";
+import { Training } from "@/components/Training";
 import { Night } from "@/components/Night";
-import { Sunrise } from "@/components/Sunrise";
 import { GetStarted } from "@/components/GetStarted";
+import { Install } from "@/components/Install";
 import { Faq } from "@/components/Faq";
 import { Footer } from "@/components/Footer";
 import { Reveal } from "@/components/Reveal";
@@ -17,9 +19,11 @@ export default function Home() {
         <Hero />
         <Features />
         <Understands />
+        <Results />
+        <Training />
         <Night />
         <GetStarted />
-        <Sunrise />
+        <Install />
         <Faq />
       </main>
       <Footer />

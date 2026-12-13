@@ -5,7 +5,7 @@ import { Check, Copy } from "./icons";
 const STEPS = [
   {
     t: "Install on every Mac",
-    d: "The menu bar app and the macflock command. Ollama runs the models.",
+    d: "The menu bar app and the macflock command. Ollama or MLX runs the models.",
     cmd: `curl -fsSL https://raw.githubusercontent.com/asrithtanniru/macflock/main/install.sh | sh\nbrew install ollama && ollama pull nomic-embed-text`,
   },
   {

@@ -9,12 +9,13 @@ export function Nav() {
         <a href="#top" aria-label="macflock, back to top"><Logo /></a>
         <div className="nav-links">
           <a href="#how">How it works</a>
-          <a href="#start">Get started</a>
+          <a href="#results">Results</a>
+          <a href="#training">Training</a>
           <a href="#faq">FAQ</a>
         </div>
         <div className="nav-actions">
           <a className="pill pill-ghost pill-sm" href={GITHUB_URL}><GitHub size={14} /> Star</a>
-          <a className="pill pill-orange pill-sm" href={GITHUB_URL}>Get macflock</a>
+          <a className="pill pill-orange pill-sm" href="#install">Install</a>
         </div>
       </nav>
     </header>
