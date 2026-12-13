@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Vet and test
+        run: make test
+      - name: Build the menu bar app
+        run: cd FlockBar && swift build -c release
+      - name: Check the installer
+        run: (command -v shellcheck || brew install shellcheck) && shellcheck -s sh install.sh
