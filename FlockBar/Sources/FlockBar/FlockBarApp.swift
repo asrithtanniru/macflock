@@ -51,14 +51,25 @@ struct MenuPanel: View {
                 SetupView()
             } else {
                 TabBar(tabs: tabs, selection: $tab).padding(.horizontal, 12).padding(.top, 10)
-                Group {
-                    switch tabs.contains(tab) ? tab : .pool {
-                    case .pool: PoolTab()
-                    case .mine: ThisMacTab()
-                    case .host: HostTab()
+                // Every tab is laid out and the hidden ones are invisible, so the
+                // panel is always as tall as the tallest tab and switching tabs
+                // never resizes the window.
+                let shown = tabs.contains(tab) ? tab : .pool
+                ZStack(alignment: .topLeading) {
+                    ForEach(tabs) { t in
+                        Group {
+                            switch t {
+                            case .pool: PoolTab()
+                            case .mine: ThisMacTab()
+                            case .host: HostTab()
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .opacity(t == shown ? 1 : 0)
+                        .allowsHitTesting(t == shown)
+                        .accessibilityHidden(t != shown)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             StatusLine()
@@ -70,6 +81,7 @@ struct MenuPanel: View {
         .foregroundStyle(Color.ink)
         .preferredColorScheme(.light)
         .disabled(store.busyAction != nil)
+        .background(TopAnchor())
         .onAppear { Task { await store.loadConfig() } }
     }
 
@@ -511,5 +523,43 @@ struct StatusLine: View {
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
         }
+    }
+}
+
+// MARK: - Window
+
+/// Keeps the menu bar panel hanging from the menu bar when its height changes.
+/// macOS resizes the window from its bottom edge, which would leave a gap
+/// between the menu bar and the panel.
+struct TopAnchor: NSViewRepresentable {
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
+    func updateNSView(_ nsView: AnchorView, context: Context) {}
+
+    final class AnchorView: NSView {
+        private var top: CGFloat?
+        private var observers: [NSObjectProtocol] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers = []
+            guard let window else { return }
+            let nc = NotificationCenter.default
+            // Shown: macOS has just placed it under the icon, so remember that top.
+            observers.append(nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+                guard let self, let w = self.window else { return }
+                self.top = w.frame.maxY
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+                self?.top = nil
+            })
+            observers.append(nc.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+                guard let self, let w = self.window, let top = self.top, abs(w.frame.maxY - top) > 0.5 else { return }
+                w.setFrameOrigin(NSPoint(x: w.frame.minX, y: top - w.frame.height))
+            })
+            if window.isKeyWindow { top = window.frame.maxY }
+        }
+
+        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
     }
 }
