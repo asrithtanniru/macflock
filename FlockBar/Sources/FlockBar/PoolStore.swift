@@ -132,7 +132,7 @@ final class PoolStore: ObservableObject {
             // Earlier builds ran these as launch agents, which macOS 15+ keeps
             // off the local network. Take them over as the app's own children.
             if config.server_installed {
-                FileManager.default.createFile(atPath: hostIntent.path, contents: nil)
+                markHosting()
                 await runBinary(label: "Moving the pool into the app", ["server", "--stop"], quiet: true)
             }
             if config.worker_installed {
@@ -261,10 +261,17 @@ final class PoolStore: ObservableObject {
         if joined { setOpenAtLogin(true) } // so this Mac keeps working after a restart
     }
 
+    /// Remembers that this Mac hosts a pool. ~/.macflock may not exist yet
+    /// on a fresh install, so make it first.
+    private func markHosting() {
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: hostIntent.path, contents: nil)
+    }
+
     /// Hosts a pool on this Mac (run by the app, and again at every launch
     /// until stopped) and joins this Mac to it.
     func startPool() async {
-        FileManager.default.createFile(atPath: hostIntent.path, contents: nil)
+        markHosting()
         busyAction = "Starting a pool on this Mac"
         await loadConfig() // reconcile starts the server
         for _ in 0..<30 { // wait for it to come up
