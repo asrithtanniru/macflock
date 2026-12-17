@@ -5,8 +5,8 @@
 <h1>macflock</h1>
 
 <p><b>Your idle Macs, put to work.</b><br>
-Open-source batch inference across the Macs you already own.<br>
-One command to install. Lives in your menu bar. Runs while you're away.</p>
+Your agent is busy in the cloud. The Macs on your desk are doing nothing.<br>
+macflock turns them into one local inference queue, from your menu bar.</p>
 
 <p>
 <a href="https://github.com/asrithtanniru/macflock/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/asrithtanniru/macflock?label=release&color=ff6a2b"></a>
@@ -19,12 +19,12 @@ One command to install. Lives in your menu bar. Runs while you're away.</p>
 <p>
 <a href="#install">Install</a> ·
 <a href="#start-a-pool">Usage</a> ·
+<a href="#use-it-from-your-agent">Agents</a> ·
+<a href="#how-it-works">How it works</a> ·
 <a href="#you-decide-when-a-mac-works">Settings</a> ·
 <a href="#results">Results</a> ·
 <a href="#limits">Limits</a> ·
-<a href="#how-it-works">How it works</a> ·
-<a href="#examples">Examples</a> ·
-<a href="TESTING.md">Testing</a>
+<a href="#examples">Examples</a>
 </p>
 
 <img src="docs/assets/banner.png" alt="macflock: two Macs in a pool, shown in the menu bar" width="100%">
@@ -33,14 +33,14 @@ One command to install. Lives in your menu bar. Runs while you're away.</p>
 
 <br>
 
-Submit 10,000 embeddings or LLM prompts; every idle Mac on your network pulls a
-slice and works on it while nobody is using it. When you come back, your Mac
-finishes the chunk in hand within about a second and gives the memory back.
-No Docker, no Python, no cloud.
+Distributed inference across the Macs you already own: a fault-tolerant,
+pull-based job queue that turns spare Apple Silicon into a local inference
+cluster, on Ollama or MLX.
 
-Inspired by Apple's [Minions paper](https://arxiv.org/abs/2610.12970), which
-described this design for Apple's internal fleet but shipped no code and no
-benchmarks.
+Submit 10,000 prompts or embeddings, by hand or from your agent. Every idle Mac
+on your network pulls a slice and works on it while nobody is using it. When you
+come back, your Mac finishes the chunk in hand within about a second and gives
+the memory back. No Docker, no Python, no cloud, nothing per token.
 
 ## Install
 
@@ -98,6 +98,74 @@ macflock bench -m nomic-embed-text -n 5000
 
 Macs on different networks? Put them on [Tailscale](https://tailscale.com); the
 server prints the Tailscale join command too.
+
+## Use it from your agent
+
+Coding agents spend their time waiting on a model in the cloud while the Apple
+Silicon in front of you sits at 0% GPU. Give that batch work to your Macs
+instead: labelling a few thousand tickets, writing doc comments for every
+function, summarising a folder, generating test data, running an eval set,
+embedding your docs.
+
+**Agents with a terminal** (Claude Code, Codex, Cursor's agent, ...) can run
+`macflock` like you do. Add `--json` and every command prints one JSON object:
+
+```bash
+macflock status --json        # the Macs, their engines and installed models, the queue
+macflock submit complete -m qwen2.5-coder:7b -i in.jsonl -o out.jsonl \
+  --system "Reply with one word: bug, billing or question." --temperature 0 --json
+```
+
+`submit --json` waits for the job and prints its status plus `results`,
+`item_errors` and `subtask_errors`. Results are one line per item, in input
+order: `{"id","response"}` (or `{"id","embedding"}`), or `{"id","error"}` for an
+item that failed.
+
+**Teach your agent when to use it.** [`skills/macflock/SKILL.md`](skills/macflock/SKILL.md)
+tells an agent which jobs belong on the pool, how to pick a model from what's
+installed, and to check the answers and retry the bad ones with a bigger model.
+For Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills/macflock && curl -fsSL \
+  https://raw.githubusercontent.com/asrithtanniru/macflock/main/skills/macflock/SKILL.md \
+  -o ~/.claude/skills/macflock/SKILL.md
+```
+
+Other agents can read the same file: point them at it, or paste it into your
+`AGENTS.md`. Then just ask: *"write a one-line doc comment for every function in
+this repo"*. In our test that was 20 functions on one MacBook Air in 12 seconds;
+the 6 a 1.5B model got wrong were retried on a 7B model and came back right.
+
+**Over HTTP.** The pool server is a small JSON API (`POST /jobs`,
+`GET /jobs/{id}`, `GET /jobs/{id}/result`, `GET /stats`), authenticated with the
+pool token in an `X-Pool-Token` header. The CLI is a thin client over it.
+
+## How it works
+
+<img src="docs/assets/architecture.png" alt="How macflock works: you or your agent submit a job to the pool server on one Mac; it splits the job into chunks; every idle Mac pulls a chunk, runs it on Ollama or MLX and hands the result back; a Mac you're using stands by." width="100%">
+
+One Mac runs the pool server: it splits each job into chunks and keeps the queue
+on disk. Every Mac in the pool, the host included, runs a worker that pulls a
+chunk when the Mac is idle, runs it on a local model and hands the result back.
+
+- **Pull, not push.** Macs ask the server for work, so no Mac opens a port.
+  Idle Macs long-poll, so a new job starts within milliseconds.
+- **Polite.** A Mac only works when its settings allow. When the owner comes back
+  it finishes its chunk within about a second, unloads the model and hands the
+  memory back.
+- **Leases.** Every claimed chunk has a 90 second lease kept alive by heartbeats.
+  Close the lid mid-job and the lease expires; another Mac finishes the chunk.
+- **Fencing.** Each claim carries an attempt number. A Mac that wakes up after
+  its lease expired cannot hand in a stale result: the server rejects it.
+- **Durable.** Inputs and each finished chunk are written to disk atomically.
+  Restart the server and finished work is kept; unfinished chunks are requeued.
+- **Bad prompts don't sink a chunk.** If a model refuses one prompt, that item
+  gets an error and the rest of the chunk still finishes.
+
+The design follows Apple's [Minions paper](https://arxiv.org/abs/2610.12970),
+which described batch inference over idle Macs for Apple's internal fleet but
+shipped no code.
 
 ## You decide when a Mac works
 
@@ -194,29 +262,6 @@ What macflock doesn't do yet, so you can judge the numbers above fairly:
 - **Not notarized yet.** The app is ad-hoc signed, so install it with the curl
   command, and macOS may ask for Local Network access again after an update.
 
-## How it works
-
-```
- macflock submit ──▶ macflock server ◀── worker on each Mac (pulls work)
-                     queue on disk           │
-                     lease watchdog          ▼
-                     pool settings        Ollama (local model)
-```
-
-- **Pull, not push.** Macs ask the server for work, so no Mac opens a port.
-  Idle Macs long-poll, so a new job starts within milliseconds.
-- **Polite.** A Mac only works when its settings allow. When the owner comes back
-  it finishes its chunk within about a second, unloads the model and hands the
-  memory back.
-- **Leases.** Every claimed chunk has a 90 second lease kept alive by heartbeats.
-  Close the lid mid-job and the lease expires; another Mac finishes the chunk.
-- **Fencing.** Each claim carries an attempt number. A Mac that wakes up after
-  its lease expired cannot hand in a stale result: the server rejects it.
-- **Durable.** Inputs and each finished chunk are written to disk atomically.
-  Restart the server and finished work is kept; unfinished chunks are requeued.
-- **Bad prompts don't sink a chunk.** If a model refuses one prompt, that item
-  gets an error and the rest of the chunk still finishes.
-
 ## Examples
 
 Real workloads, built from text every Mac already has (its manual pages):
@@ -236,9 +281,9 @@ Real workloads, built from text every Mac already has (its manual pages):
 | `macflock config` | when this Mac works; `--pool` for the pool's defaults |
 | `macflock run` | run the worker in the foreground |
 | `macflock pause` / `resume` / `leave` | stop pulling work, restart, or leave the pool |
-| `macflock submit embed\|complete -m <model> -i in.jsonl` | `--system`, `--max-tokens`, `--chunk`, `-o`, `--no-watch` |
-| `macflock status [job]` | pool overview or job progress |
-| `macflock result <job> -o out.jsonl` | download results, in input order |
+| `macflock submit embed\|complete -m <model> -i in.jsonl` | `--system`, `--max-tokens`, `--temperature`, `--engine`, `--chunk`, `-o`, `--no-watch`, `--json` |
+| `macflock status [job]` | pool overview (Macs, engines, models) or job progress; `--json` |
+| `macflock result <job> -o out.jsonl` | download results, in input order; `--json` |
 | `macflock bench -m <model> -n <items>` | measure the pool, `--json` to save |
 | `macflock doctor` | what this Mac looks like to macflock, and why it would or wouldn't work |
 
@@ -266,9 +311,10 @@ internal/server/   HTTP API, watchdog, built-in dashboard
 internal/executor/ the worker that runs on each Mac, with the Ollama and MLX engines
 internal/mac/      macOS probes: idle time, power, heat, memory, Bonjour
 FlockBar/          the menu bar app (make app -> dist/macflock.app)
-examples/          real workloads: man page search and cheat sheet
+skills/macflock/   SKILL.md: teaches a coding agent when and how to use the pool
+examples/          real workloads: man page search, cheat sheet, LoRA, a Terminal assistant
 install.sh         the curl installer
-docs/assets/       README images
+docs/assets/       README images (banner, architecture)
 site/              landing page (Next.js, static export)
 ```
 

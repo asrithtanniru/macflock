@@ -38,8 +38,9 @@ Use the pool:
   macflock submit complete -m <model> -i file.jsonl   {"id","prompt"} per line
       --engine mlx                       run on Apple's MLX; -m is a Hugging Face id
       --system <text>  --max-tokens <n>  --temperature <t>  --chunk <n>  -o <out.jsonl>  --no-watch
-  macflock status [job]                 pool overview, or one job's progress
-  macflock result <job> -o out.jsonl    download a finished job
+      --json                             one JSON object instead of progress (scripts, agents)
+  macflock status [job] [--json]        pool overview (Macs, engines, models), or one job's progress
+  macflock result <job> -o out.jsonl    download a finished job (--json for a summary)
   macflock bench -m <model> -n <items>  measure the pool and print shareable numbers
       --engine mlx                       benchmark MLX text generation
 

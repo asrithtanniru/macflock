@@ -349,6 +349,7 @@ func cmdSubmit(args []string) error {
 	chunk := fs.Int("chunk", 0, "items per subtask (default 256 embed, 8 complete)")
 	out := fs.String("o", "", "save results here when the job finishes")
 	noWatch := fs.Bool("no-watch", false, "return right after submitting")
+	asJSON := fs.Bool("json", false, "print one JSON object instead of progress (for scripts and agents)")
 	pos := parse(fs, args)
 	if len(pos) != 1 || *model == "" || *in == "" {
 		return errors.New("usage: macflock submit embed|complete -m <model> -i file.jsonl")
@@ -379,6 +380,9 @@ func cmdSubmit(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *asJSON {
+		return submitJSON(p, res, *noWatch, *out)
+	}
 	fmt.Printf("  %s job %s · %d items → %d subtasks\n", orange("●"), bold(res.JobID), len(items), res.Subtasks)
 	if *noWatch {
 		return nil
@@ -394,6 +398,50 @@ func cmdSubmit(args []string) error {
 		fmt.Println(dim("  fetch with: macflock result " + res.JobID + " -o out.jsonl"))
 	}
 	return nil
+}
+
+// submitJSON is submit for scripts and agents: no progress line, one JSON
+// object on stdout. It waits for the job unless noWatch, and saves the
+// results to out if given.
+func submitJSON(p *client.Client, res api.SubmitResult, noWatch bool, out string) error {
+	if noWatch {
+		return printJSON(res)
+	}
+	var s api.JobStatus
+	for {
+		var err error
+		if s, err = p.Job(res.JobID); err != nil {
+			return err
+		}
+		if s.Finished {
+			break
+		}
+		time.Sleep(time.Second)
+	}
+	v := jobJSON{JobStatus: s}
+	if out != "" {
+		sum, err := saveResults(p, res.JobID, out)
+		if err != nil {
+			return err
+		}
+		v.Output, v.Results, v.ItemErrors, v.SubtaskErrors = out, sum.items, sum.itemErrors, sum.subtaskErrors
+	}
+	return printJSON(v)
+}
+
+// jobJSON is a job's status plus, once saved, where its results went.
+type jobJSON struct {
+	api.JobStatus
+	Output        string             `json:"output,omitempty"`
+	Results       int                `json:"results,omitempty"`
+	ItemErrors    int                `json:"item_errors,omitempty"`    // items that came back with an "error" field
+	SubtaskErrors []api.SubtaskError `json:"subtask_errors,omitempty"` // chunks that failed outright
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }
 
 // watch draws a live progress line until the job finishes.
@@ -473,6 +521,9 @@ func fmtInt(n int) string {
 }
 
 func cmdStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	asJSON := fs.Bool("json", false, "print JSON: the Macs, their engines and models, and the queue")
+	args = parse(fs, args)
 	p, err := pool()
 	if err != nil {
 		return err
@@ -481,6 +532,9 @@ func cmdStatus(args []string) error {
 		s, err := p.Job(args[0])
 		if err != nil {
 			return err
+		}
+		if *asJSON {
+			return printJSON(s)
 		}
 		fmt.Printf("  job %s · %s · %s · %d items\n", bold(s.JobID), s.Kind, s.Model, s.NItems)
 		fmt.Printf("  %s %d/%d done · %d running · %d queued · %d failed\n", bar(s.Done, s.Subtasks, 24), s.Done, s.Subtasks, s.Running, s.Queued, s.Failed)
@@ -492,6 +546,9 @@ func cmdStatus(args []string) error {
 	st, err := p.Stats()
 	if err != nil {
 		return err
+	}
+	if *asJSON {
+		return printJSON(st)
 	}
 	fmt.Printf("  %s %d running · %d queued · %d done · %d failed\n", orange("●"), st.Subtasks.Running, st.Subtasks.Queued, st.Subtasks.Done, st.Subtasks.Failed)
 	for _, e := range st.Executors {
@@ -512,6 +569,7 @@ func cmdStatus(args []string) error {
 func cmdResult(args []string) error {
 	fs := flag.NewFlagSet("result", flag.ExitOnError)
 	out := fs.String("o", "result.jsonl", "output file")
+	asJSON := fs.Bool("json", false, "print a JSON summary instead of text")
 	pos := parse(fs, args)
 	if len(pos) != 1 {
 		return errors.New("usage: macflock result <job> -o out.jsonl")
@@ -520,17 +578,33 @@ func cmdResult(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *asJSON {
+		sum, err := saveResults(p, pos[0], *out)
+		if err != nil {
+			return err
+		}
+		return printJSON(map[string]any{"job_id": pos[0], "output": *out, "results": sum.items,
+			"item_errors": sum.itemErrors, "subtask_errors": sum.subtaskErrors})
+	}
 	return download(p, pos[0], *out)
 }
 
-func download(p *client.Client, id, path string) error {
+type savedResults struct {
+	items, itemErrors int
+	subtaskErrors     []api.SubtaskError
+}
+
+// saveResults writes a job's results to path as JSONL, in input order, and
+// counts what failed: whole chunks, and single items with an "error" field.
+func saveResults(p *client.Client, id, path string) (savedResults, error) {
+	var sum savedResults
 	tmp, err := os.CreateTemp("", "macflock-result-*.json")
 	if err != nil {
-		return err
+		return sum, err
 	}
 	defer os.Remove(tmp.Name())
 	if err := p.Result(id, tmp); err != nil {
-		return err
+		return sum, err
 	}
 	tmp.Seek(0, 0)
 	var r struct {
@@ -538,24 +612,45 @@ func download(p *client.Client, id, path string) error {
 		Errors []api.SubtaskError
 	}
 	if err := json.NewDecoder(tmp).Decode(&r); err != nil {
-		return err
+		return sum, err
 	}
 	f, err := os.Create(path)
 	if err != nil {
-		return err
+		return sum, err
 	}
 	w := bufio.NewWriter(f)
 	for _, it := range r.Items {
+		var probe struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(it, &probe) == nil && probe.Error != "" {
+			sum.itemErrors++
+		}
 		w.Write(it)
 		w.WriteByte('\n')
 	}
 	if err := w.Flush(); err != nil {
+		f.Close()
+		return sum, err
+	}
+	if err := f.Close(); err != nil {
+		return sum, err
+	}
+	sum.items, sum.subtaskErrors = len(r.Items), r.Errors
+	return sum, nil
+}
+
+func download(p *client.Client, id, path string) error {
+	sum, err := saveResults(p, id, path)
+	if err != nil {
 		return err
 	}
-	f.Close()
-	fmt.Printf("  %s wrote %s results → %s\n", green("✓"), fmtInt(len(r.Items)), path)
-	if len(r.Errors) > 0 {
-		fmt.Printf("  %s %d subtask(s) failed: %v\n", red("!"), len(r.Errors), r.Errors)
+	fmt.Printf("  %s wrote %s results → %s\n", green("✓"), fmtInt(sum.items), path)
+	if sum.itemErrors > 0 {
+		fmt.Printf("  %s %d item(s) came back with an error (see the \"error\" field)\n", orange("!"), sum.itemErrors)
+	}
+	if len(sum.subtaskErrors) > 0 {
+		fmt.Printf("  %s %d subtask(s) failed: %v\n", red("!"), len(sum.subtaskErrors), sum.subtaskErrors)
 	}
 	return nil
 }
