@@ -8,6 +8,9 @@ export function Footer() {
         <div>
           <Logo />
           <p className="foot-tag">Your idle Macs, put to work.</p>
+          <p className="foot-small">
+            Inspired by Apple&rsquo;s <a href={PAPER_URL}>Minions paper</a>.
+          </p>
           <p className="foot-small">© 2026 macflock · MIT licensed</p>
         </div>
         <div className="foot-cols">

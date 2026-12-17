@@ -425,6 +425,8 @@ details[open] .faq-plus { transform: rotate(45deg); color: var(--orange); }
 .footer-grid { display: flex; justify-content: space-between; gap: 40px; flex-wrap: wrap; }
 .foot-tag { font-family: var(--serif); font-size: 20px; margin-top: 14px; letter-spacing: -0.01em; }
 .foot-small { color: var(--ink-3); font-size: 13px; margin-top: 8px; }
+.foot-small a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.foot-small a:hover { color: var(--ink); }
 .foot-cols { display: flex; gap: 70px; }
 .foot-cols div { display: flex; flex-direction: column; gap: 8px; font-size: 14px; color: var(--ink-2); }
 .foot-cols a:hover { color: var(--ink); }

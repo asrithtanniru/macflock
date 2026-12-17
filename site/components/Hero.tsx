@@ -1,6 +1,6 @@
 import { DawnArc } from "./DawnArc";
-import { Check, Chevron, Folder } from "./icons";
-import { GITHUB_URL, PAPER_URL } from "./site";
+import { Check, Folder } from "./icons";
+import { GITHUB_URL } from "./site";
 
 function Working({ label = "Flock is working" }: { label?: string }) {
   return <span className="status status-working"><span className="spin" />{label}</span>;
@@ -75,10 +75,6 @@ export function Hero() {
     <section className="hero" id="top">
       <div className="container hero-grid">
         <div className="hero-copy">
-          <a className="badge" href={PAPER_URL}>
-            Inspired by Apple&rsquo;s Minions paper. Read it
-            <Chevron size={13} />
-          </a>
           <h1 className="h1">
             Your idle Macs,
             <br />
